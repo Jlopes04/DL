@@ -1,0 +1,338 @@
+%% Deep Learning 2026-27 course project: report template.
+%%
+%% Rules:
+%%  - At most 8 pages, or 10 pages if you attempt Part 4 (bonus), from the title to the end of
+%%    your last answer. References and appendices do not count.
+%%  - Do not change the font size, the margins, or the line spacing.
+%%  - Answer the questions in order, using their numbers (e.g., "Q2.3").
+%%  - Keep the contribution paragraph and the completed checklist.
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[round]{natbib}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=MidnightBlue, citecolor=MidnightBlue, urlcolor=MidnightBlue}
+
+\title{Deep Learning 2026-27: Course Project Report \\ \large Group XX}
+\author{
+  First Name Last Name (ist1xxxxxx) \and
+  First Name Last Name (ist1xxxxxx) \and
+  First Name Last Name (ist1xxxxxx)
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\paragraph{Contributions.}
+State clearly what each group member contributed (derivations, code, experiments, and writing).
+
+\section*{Part 1: Theoretical Questions}
+
+\paragraph{Q1.1.} Your answer.
+
+\paragraph{Q1.2.} Your answer.
+
+
+\section*{Part 2: Image Classification with MLPs and CNNs}
+
+All experiments in Part~2 were implemented in plain PyTorch without modifying the provided skeleton files (\texttt{load\_data.py}, \texttt{data.py}, \texttt{train.py}, \texttt{metrics.py}). Unless stated otherwise, every model was trained and evaluated across three random seeds ($\{0, 1, 2\}$), and results are reported as mean $\pm$ sample standard deviation. All model selection decisions were made strictly on the validation set, with the test set evaluated only for final reporting.
+
+\paragraph{Q2.1.}
+\textbf{Dataset and normalization.}
+\textsc{COCO-Dominant10-64} consists of $64 \times 64$ RGB images ($3 \cdot 64 \cdot 64 = 12{,}288$ input features) across $K = 10$ perfectly balanced classes (\emph{airplane, bus, cat, dog, elephant, giraffe, horse, motorcycle, train, truck}):
+\begin{itemize}
+  \item \textbf{Train:} $6{,}500$ images ($650$ per class);
+  \item \textbf{Validation:} $1{,}000$ images ($100$ per class);
+  \item \textbf{Test:} $1{,}000$ images ($100$ per class).
+\end{itemize}
+Computing per-channel statistics on the \emph{training split only} (via \texttt{channel\_stats} after scaling pixel intensities to $[0, 1]$) yields
+\[
+  \boldsymbol{\mu} = (0.4634,\; 0.4530,\; 0.4173), \qquad
+  \boldsymbol{\sigma} = (0.2585,\; 0.2571,\; 0.2713)
+\]
+for the $(R, G, B)$ channels, respectively. Every split is standardized using these training-only statistics.
+
+\textbf{Linear baseline.}
+We trained a multinomial logistic regression classifier (a single linear layer mapping $\mathbb{R}^{12{,}288} \to \mathbb{R}^{10}$, totaling $122{,}890$ parameters) using mini-batch SGD ($\text{lr}=10^{-3}$, batch size $64$, $30$ epochs, cross-entropy loss) via the provided \texttt{train} loop, which restores the best-validation checkpoint. Figure~\ref{fig:q2_1_linear} shows the training loss and validation accuracy per epoch across the three seeds. Training loss decreases smoothly from $\approx 2.15$ to $1.42$, whereas validation accuracy peaks early at epochs $7$--$10$ ($31.57 \pm 0.75\%$) and degrades thereafter to $\approx 28$--$29\%$, illustrating mild overfitting due to the high input dimensionality ($12{,}288$ features for $6{,}500$ training images). Restoring the best validation checkpoint yields a test accuracy of $\mathbf{26.70 \pm 0.53\%}$ (seeds $0, 1, 2$: $26.3\%$, $27.3\%$, $26.5\%$), well above the $10\%$ random-chance baseline.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/q2_1_linear_learning_curves.png}
+\caption{Q2.1: Training cross-entropy loss and validation accuracy per epoch for the linear baseline (mini-batch SGD, $\text{lr}=10^{-3}$, seeds $\{0, 1, 2\}$; shaded bands show $\pm 1$ std).}
+\label{fig:q2_1_linear}
+\end{figure}
+
+\paragraph{Q2.2.}
+\textbf{Architecture and validation search.}
+We implemented a configurable \texttt{MLP} taking flattened $12{,}288$-dimensional inputs with customizable hidden depth, width, activation function (\texttt{ReLU}, \texttt{GELU}, \texttt{SiLU}, \texttt{LeakyReLU}, \texttt{Tanh}), dropout probability, and optional normalization (\texttt{BatchNorm1d} or \texttt{LayerNorm}). All runs used batch size $64$, a \texttt{CosineAnnealingLR} schedule over a maximum of $40$ epochs, and early-stopping patience of $10$ epochs.
+
+Hyperparameter tuning followed a two-stage validation protocol:
+\begin{enumerate}
+  \item \textbf{Stage 1 (coarse search, seed 0, validation set only):} We evaluated $10$ configurations spanning depth ($1$--$3$), width ($256, 512$), activation (\texttt{ReLU}, \texttt{GELU}), dropout ($0.3$--$0.5$), \texttt{BatchNorm1d} vs.\ no normalization, optimizer/learning rate (\texttt{AdamW} at $3\times 10^{-4}, 5\times 10^{-4}, 10^{-3}$ with weight decay $10^{-2}$ vs.\ \texttt{SGD} with momentum $0.9$ at $10^{-2}$), and horizontal flip augmentation (\texttt{flip=True/False}). Adding horizontal flips raised seed-0 validation accuracy from $34.8\%$ to $36.9\%$ while cutting training accuracy at the best epoch from $62.8\%$ to $46.9\%$; adding \texttt{BatchNorm1d} with \texttt{AdamW} ($\text{lr}=10^{-3}$) further lifted validation accuracy above $38\%$. The top two candidates were: (a) \texttt{depth=3, width=256, GELU, dropout=0.4, BatchNorm1d, AdamW lr=1e-3, wd=1e-2, flip=True} ($39.0\%$ val, $3.28\text{M}$ params) and (b) \texttt{depth=2, width=512, ReLU, dropout=0.5, BatchNorm1d, AdamW lr=5e-4, wd=1e-2, flip=True} ($38.7\%$ val, $6.56\text{M}$ params).
+  \item \textbf{Stage 2 (3-seed validation verification):} Across seeds $\{0, 1, 2\}$, candidate (a) achieved $39.07 \pm 1.10\%$ validation accuracy versus $38.93 \pm 0.25\%$ for candidate (b) with half as many parameters ($3{,}281{,}674$ vs.\ $6{,}561{,}802$) and less overfitting (train accuracy $54.96\%$ vs.\ $59.74\%$). We therefore selected candidate (a) as our best MLP.
+\end{enumerate}
+
+\textbf{Results and comparison with the linear baseline.}
+Figure~\ref{fig:q2_2_mlp} shows the learning curves of the selected MLP across all three seeds (best validation epochs $9$, $19$, and $17$; early stopping triggered between epochs $19$ and $29$). Evaluated on the test set, the selected MLP reaches $\mathbf{34.60 \pm 2.36\%}$ test accuracy (val $39.07 \pm 1.10\%$), outperforming the linear baseline ($26.70 \pm 0.53\%$) by $\mathbf{+7.90}$ percentage points (see Table~\ref{tab:q2_5_models}). Nonlinear hidden layers allow the MLP to combine multiple global color and spatial templates per class, though this gain comes at a $26.7\times$ parameter increase ($3.28\text{M}$ vs.\ $122.9\text{K}$) and noticeable variance across seeds.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/q2_2_mlp_learning_curves.png}
+\caption{Q2.2: Training loss and validation accuracy learning curves for the selected best MLP (\texttt{depth=3, width=256, GELU, dropout=0.4, BatchNorm1d, AdamW lr=1e-3, flip=True}) over seeds $\{0, 1, 2\}$. Markers indicate the restored best validation epochs.}
+\label{fig:q2_2_mlp}
+\end{figure}
+
+\paragraph{Q2.3.}
+\textbf{One-factor-at-a-time (OFAT) empirical study.}
+Starting from our best Q2.2 MLP, we varied four design choices one at a time while holding all other settings fixed under an identical compute budget of $30$ epochs (\texttt{patience=None}, \texttt{CosineAnnealingLR} with $T_{\max}=30$, identical number of gradient updates per run, seeds $\{0, 1, 2\}$). Table~\ref{tab:q2_3_study} and Figure~\ref{fig:q2_3_study} report validation accuracy, training accuracy at the restored best validation epoch, the train--validation gap, and the validation change $\Delta\text{Val}$ relative to the base configuration (all evaluated strictly without touching the test set).
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{llrrccc}
+\toprule
+Design choice & Variant & Params & Train Acc (\%) & Val Acc (\%) & Gap (pp) & $\Delta$Val (pp) \\
+\midrule
+1. Depth & \texttt{depth=1} & 3,149,066 & $54.81 \pm 15.10$ & $37.87 \pm 0.35$ & $+16.94$ & $-1.13$ \\
+         & \texttt{depth=2} & 3,215,370 & $60.82 \pm 11.73$ & $39.53 \pm 0.50$ & $+21.29$ & $+0.53$ \\
+         & \texttt{depth=3}$^*$ & 3,281,674 & $55.79 \pm 9.10$ & $39.00 \pm 0.52$ & $+16.79$ & $0.00$ \\
+         & \texttt{depth=4} & 3,347,978 & $53.39 \pm 7.54$ & $38.17 \pm 0.68$ & $+15.22$ & $-0.83$ \\
+\midrule
+2. Dropout & \texttt{dropout=0.0} & 3,281,674 & $61.21 \pm 6.72$ & $35.87 \pm 0.93$ & $+25.34$ & $-3.13$ \\
+           & \texttt{dropout=0.2} & 3,281,674 & $68.04 \pm 14.15$ & $37.63 \pm 0.35$ & $+30.41$ & $-1.37$ \\
+           & \texttt{dropout=0.4}$^*$ & 3,281,674 & $55.79 \pm 9.10$ & $39.00 \pm 0.52$ & $+16.79$ & $0.00$ \\
+           & \texttt{dropout=0.6} & 3,281,674 & $47.04 \pm 0.68$ & $38.00 \pm 0.35$ & $+9.04$ & $-1.00$ \\
+\midrule
+3. Optimizer & \texttt{AdamW lr=1e-4} & 3,281,674 & $45.20 \pm 0.48$ & $37.80 \pm 0.62$ & $+7.40$ & $-1.20$ \\
+\quad \& LR  & \texttt{AdamW lr=3e-4} & 3,281,674 & $52.40 \pm 4.01$ & $38.53 \pm 0.23$ & $+13.87$ & $-0.47$ \\
+             & \texttt{AdamW lr=1e-3}$^*$ & 3,281,674 & $55.79 \pm 9.10$ & $39.00 \pm 0.52$ & $+16.79$ & $0.00$ \\
+             & \texttt{AdamW lr=3e-3} & 3,281,674 & $58.88 \pm 5.73$ & $39.07 \pm 1.15$ & $+19.82$ & $+0.07$ \\
+             & \texttt{SGD+m lr=1e-2} & 3,281,674 & $55.58 \pm 11.39$ & $38.93 \pm 0.59$ & $+16.65$ & $-0.07$ \\
+\midrule
+4. Norm \& & $[0,1]$ only, no flip & 3,281,674 & $59.83 \pm 16.09$ & $34.87 \pm 0.21$ & $+24.96$ & $-4.13$ \\
+\quad Aug. & Standardized, no flip & 3,281,674 & $47.62 \pm 6.59$ & $36.37 \pm 0.49$ & $+11.25$ & $-2.63$ \\
+           & Standardized + flip$^*$ & 3,281,674 & $55.79 \pm 9.10$ & $39.00 \pm 0.52$ & $+16.79$ & $0.00$ \\
+\bottomrule
+\end{tabular}
+\caption{Q2.3: OFAT empirical study under a fixed 30-epoch budget (mean $\pm$ std over seeds $\{0, 1, 2\}$). $^*$ denotes the base configuration from Q2.2. Gap = Train Acc $-$ Val Acc at the best validation epoch.}
+\label{tab:q2_3_study}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/q2_3_empirical_study.png}
+\caption{Q2.3: Validation and training accuracy (mean $\pm$ std over 3 seeds) across the four OFAT design choices under a fixed 30-epoch budget. Red circles mark the base configuration.}
+\label{fig:q2_3_study}
+\end{figure}
+
+\textbf{Statistical significance, underfitting, and overfitting.}
+Comparing effect sizes against cross-seed standard deviations ($\approx 0.2$--$1.1\%$):
+\begin{itemize}
+  \item \emph{Input normalization and horizontal flip} produce the largest, unequivocally meaningful gains: per-channel standardization alone improves validation accuracy by $+1.50\text{ pp}$ ($34.87\% \to 36.37\%$, $>3\sigma$), and adding random horizontal flips yields a further $+2.63\text{ pp}$ ($36.37\% \to 39.00\%$, $>5\sigma$, total $+4.13\text{ pp}$). Without standardization or flips, the MLP severely overfits (final training loss $0.43$, gap $+24.96\text{ pp}$).
+  \item \emph{Dropout} exhibits a classic bias--variance trade-off: removing dropout (\texttt{0.0}) causes severe overfitting (final training loss $0.037$, gap $+25.34\text{ pp}$) and a significant $-3.13\text{ pp}$ drop; \texttt{dropout=0.2} still overfits (gap $+30.41\text{ pp}$, $-1.37\text{ pp}$); \texttt{dropout=0.4} is optimal ($39.00\%$); and \texttt{dropout=0.6} underfits slightly (train accuracy drops to $47.04\%$, gap shrinks to $+9.04\text{ pp}$, $-1.00\text{ pp}$).
+  \item \emph{Optimizer and learning rate:} \texttt{AdamW lr=1e-4} underfits within $30$ epochs (train accuracy $45.20\%$, gap $+7.40\text{ pp}$, $-1.20\text{ pp}$). By contrast, \texttt{AdamW lr=1e-3} ($39.00 \pm 0.52\%$), \texttt{AdamW lr=3e-3} ($39.07 \pm 1.15\%$, with higher variance), and \texttt{SGD+momentum lr=1e-2} ($38.93 \pm 0.59\%$) differ by $<0.1\text{ pp}$ and are \emph{not meaningfully different} given seed variability.
+  \item \emph{Depth:} \texttt{depth=1} ($37.87 \pm 0.35\%$) trails \texttt{depth=2} ($39.53 \pm 0.50\%$) and \texttt{depth=3} ($39.00 \pm 0.52\%$) meaningfully ($>2\sigma$), while \texttt{depth=2} vs.\ \texttt{depth=3} is within $\approx 1\sigma$, and \texttt{depth=4} ($38.17 \pm 0.68\%$) begins to suffer diminishing returns / harder optimization under fixed budget.
+\end{itemize}
+
+\textbf{Per-class test accuracy and confusion matrix.}
+Figure~\ref{fig:q2_3_cm} displays the test confusion matrix (averaged across the three Q2.2 seeds, out of $100$ test images per class) and per-class test accuracies. Performance is highly uneven across classes: the MLP excels on \emph{airplane} ($64.7 \pm 3.1\%$), \emph{cat} ($56.7 \pm 5.8\%$), and \emph{motorcycle} ($46.0 \pm 2.0\%$), has moderate accuracy on \emph{elephant} ($36.7 \pm 4.5\%$), \emph{giraffe} ($34.3 \pm 2.1\%$), \emph{train} ($34.3 \pm 7.5\%$), and \emph{bus} ($30.7 \pm 6.4\%$), and struggles severely on \emph{truck} ($15.7 \pm 3.8\%$), \emph{dog} ($13.7 \pm 1.2\%$), and \emph{horse} ($13.3 \pm 6.5\%$). The largest off-diagonal confusions are:
+\begin{itemize}
+  \item \emph{dog $\to$ cat} ($37.0/100$): both are frequently close-up indoor pet portraits sharing warm/brown fur tones and centered framing, making them nearly indistinguishable to global pixel templates;
+  \item \emph{bus $\leftrightarrow$ train $\leftrightarrow$ truck} (\emph{bus $\to$ train} $18.0$, \emph{truck $\to$ bus} $17.0$, \emph{truck $\to$ train} $16.3$, \emph{bus $\to$ truck} $16.3$): large boxy vehicles photographed on gray asphalt/urban scenes differ primarily by fine local structure (windows, wheels, rails), which an MLP fails to resolve;
+  \item \emph{horse $\to$ elephant} ($18.0$), \emph{horse $\to$ giraffe} ($16.7$), and \emph{dog $\to$ giraffe} ($19.3$): outdoor quadrupeds sharing green grass, brown earth, and sky backgrounds.
+\end{itemize}
+Conversely, \emph{airplane} images reliably have bright blue/white sky in the upper half, giving a strong global color cue that an MLP can easily exploit.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/q2_3_confusion_matrix.png}
+\caption{Q2.3: Best MLP test confusion matrix (left, mean counts per 100 test images over 3 seeds) and sorted per-class test accuracies (right, mean $\pm$ std over 3 seeds).}
+\label{fig:q2_3_cm}
+\end{figure}
+
+\paragraph{Q2.4.}
+\textbf{Weight visualization.}
+Figure~\ref{fig:q2_4_weights} displays the $10$ reshaped $64 \times 64$ RGB class templates of the linear baseline (seed 0) alongside the top-$16$ first-layer hidden unit weights (by $\ell_2$ norm) of our best MLP. The linear templates are heavily dominated by high-frequency pixel noise (unregularized SGD retains per-pixel variance from individual training images) with only faint global color tinting (e.g., bluish tones for \emph{airplane}, greenish tones for \emph{elephant}/\emph{giraffe}). In contrast, the MLP first-layer weights (regularized by \texttt{AdamW} weight decay, dropout, and horizontal flip augmentation) form smooth, coarse, roughly left--right symmetric \emph{global color-region and horizon templates} (e.g., bright central/lower-horizontal bands, blue upper/central blobs, green grass-like lower regions). Crucially, none of the units resemble localized edge or texture filters: every unit attends globally to fixed pixel coordinates.
+
+\begin{figure}[ht]
+\centering
+\begin{minipage}[t]{0.54\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{figures/q2_4_linear_templates.png}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.44\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{figures/q2_4_mlp_first_layer_weights.png}
+\end{minipage}
+\caption{Q2.4: Reshaped $64\times 64$ RGB weights of (left) all 10 class templates from the Q2.1 linear baseline and (right) the top-16 first-layer hidden units (by $\ell_2$ norm) of the best Q2.2 MLP.}
+\label{fig:q2_4_weights}
+\end{figure}
+
+\textbf{Controlled Experiment (i): Spatial shifts.}
+We evaluated our three trained Q2.2 MLP checkpoints on test images shifted horizontally right by $s \in \{0, 1, 2, 3, 4, 6, 8, 12, 16\}$ pixels, using both zero-padding (filling exposed borders with $0$, i.e., the channel mean in standardized space) and circular wrap-around (\texttt{torch.roll}, as in Q1.1). As shown in Figure~\ref{fig:q2_5_shifts} (orange/red curves) and Table~\ref{tab:q2_5_shifts}, MLP test accuracy degrades steadily and monotonically under both shift modes: from $34.60 \pm 2.36\%$ at $s=0$ to $32.03 \pm 0.93\%$ at $s=4$, $30.53 \pm 0.31\%$ at $s=8$, and $26.73 \pm 1.07\%$ ($26.80 \pm 0.40\%$ circular) at $s=16$---losing $22.5\%$ of its unshifted accuracy. Because each first-layer weight is tied to a fixed $(y, x)$ coordinate, shifting an object moves its pixels onto unrelated weights.
+
+\textbf{Controlled Experiment (ii): Fixed random pixel permutation.}
+We drew a single fixed random permutation of the $64 \times 64 = 4{,}096$ spatial pixel positions (\texttt{seed=42}, preserving the 3 RGB channels per pixel; Figure~\ref{fig:q2_4_perm}) and applied it identically to all splits (train, validation, and test). To isolate permutation invariance cleanly---since a horizontal flip on permuted coordinates is a different random permutation rather than a geometric reflection---we compared the MLP architecture trained from scratch over seeds $\{0, 1, 2\}$ with \texttt{flip=False} on both original and permuted images. On original images (\texttt{flip=False}), the MLP obtains $36.63 \pm 0.42\%$ val / $\mathbf{32.17 \pm 0.47\%}$ test accuracy; on permuted images (\texttt{flip=False}), it obtains $36.60 \pm 0.10\%$ val / $\mathbf{31.70 \pm 0.46\%}$ test accuracy ($\Delta = -0.47\text{ pp}$, well within seed noise).
+
+\textbf{Interpretation of MLP inductive biases.}
+Because flattening an image treats every pixel coordinate as an unordered, independent feature, permuting pixels merely re-indexes the columns of the first weight matrix, leaving the optimization problem mathematically isomorphic. Thus an MLP is \emph{permutation-invariant}: it encodes \textbf{no assumption of 2D spatial locality} (adjacent pixels are treated no differently from distant ones) and \textbf{no translation equivariance/invariance}, forcing it to re-learn visual patterns independently at every spatial position and causing it to rely on coarse global color/layout statistics.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.82\linewidth]{figures/q2_4_permutation_example.png}
+\caption{Q2.4: Five test images before (top) and after (bottom) applying the fixed random spatial pixel-position permutation (\texttt{seed=42}) used identically across all splits in Q2.4 and Q2.5.}
+\label{fig:q2_4_perm}
+\end{figure}
+
+\paragraph{Q2.5.}
+\textbf{CNN architecture and comparison with Linear and MLP.}
+We implemented a compact convolutional network (\texttt{SmallCNN}) with four convolutional stages of widths $(16, 32, 64, 128)$. Each stage applies a $3 \times 3$ convolution with padding $1$ (no bias), \texttt{BatchNorm2d}, \texttt{ReLU}, and $2 \times 2$ \texttt{MaxPool2d} (progressively reducing spatial resolution $64 \to 32 \to 16 \to 8 \to 4$), followed by \textbf{Global Average Pooling} (\texttt{AdaptiveAvgPool2d(1)}), \texttt{Dropout(0.2)}, and a linear classifier ($128 \to 10$). Notice that the first convolutional layer matches Question~1.1(c) ($3\times 3$ kernel, $16$ output channels, padding $1$), and the global pooling head matches Question~1.1(b). In total, \texttt{SmallCNN} has only $\mathbf{98{,}970}$ trainable parameters---$\mathbf{33.2\times}$ \emph{fewer} than our best MLP ($3{,}281{,}674$) and even fewer than the linear baseline ($122{,}890$).
+
+Training \texttt{SmallCNN} with the \emph{exact same protocol} as our best Q2.2 MLP (\texttt{AdamW lr=1e-3, wd=1e-2}, \texttt{CosineAnnealingLR}, $40$ epochs, patience $10$, batch size $64$, \texttt{flip=True}, seeds $\{0, 1, 2\}$) produces a dramatic jump in performance (Table~\ref{tab:q2_5_models} and Figure~\ref{fig:q2_5_models}): \texttt{SmallCNN} reaches $\mathbf{69.83 \pm 1.50\%}$ validation accuracy and $\mathbf{66.57 \pm 1.07\%}$ test accuracy, outperforming the linear baseline by $+39.87\text{ pp}$ and the best MLP by $\mathbf{+31.97\text{ pp}}$ while using $33.2\times$ fewer parameters.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{lrcc}
+\toprule
+Model & Parameters & Validation accuracy (\%) & Test accuracy (\%) \\
+\midrule
+Linear baseline (Q2.1) & 122,890 & $31.57 \pm 0.75$ & $26.70 \pm 0.53$ \\
+Best MLP (Q2.2) & 3,281,674 & $39.07 \pm 1.10$ & $34.60 \pm 2.36$ \\
+\textbf{SmallCNN (Q2.5)} & \textbf{98,970} & $\mathbf{69.83 \pm 1.50}$ & $\mathbf{66.57 \pm 1.07}$ \\
+\bottomrule
+\end{tabular}
+\caption{Q2.5: Comparison of parameter count, validation accuracy, and test accuracy (mean $\pm$ std over seeds $\{0, 1, 2\}$) across the linear baseline, best MLP, and \texttt{SmallCNN}.}
+\label{tab:q2_5_models}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.98\linewidth]{figures/q2_5_model_comparison.png}
+\caption{Q2.5: \texttt{SmallCNN} training loss (left) and validation accuracy (center) over 3 seeds, and test accuracy comparison against the linear baseline and best MLP (right).}
+\label{fig:q2_5_models}
+\end{figure}
+
+\textbf{Repeated shift and pixel-permutation experiments.}
+Table~\ref{tab:q2_5_shifts} and Figures~\ref{fig:q2_5_shifts}--\ref{fig:q2_5_perm} compare \texttt{SmallCNN} and the best MLP on the exact same shift and pixel-permutation protocols from Q2.4:
+\begin{itemize}
+  \item \textbf{Spatial shifts:} Under circular shifts (\texttt{torch.roll}), \texttt{SmallCNN} is remarkably robust: even after shifting by $16$ pixels (a quarter of the image width!), its accuracy only moves from $66.57\%$ to $61.70\%$, retaining $\mathbf{92.7\%}$ of its unshifted accuracy (and $97.0\%$ at $s=8$), compared to only $77.5\%$ retention for the MLP. Under zero-padded shifts, \texttt{SmallCNN} remains nearly flat for small shifts ($1$--$4$ px: $66.57\% \to 64.87\%$, $97.4\%$ retention) and declines to $53.37\%$ ($80.2\%$ retention) at $s=16$, mainly because zero-padding deletes $25\%$ of the image content at the right boundary.
+  \item \textbf{Fixed pixel permutation (\texttt{seed=42}, \texttt{flip=False}):} Retraining \texttt{SmallCNN} from scratch on permuted images causes a catastrophic collapse in test accuracy from $\mathbf{64.50 \pm 0.20\%}$ (original, \texttt{flip=False}) down to $\mathbf{32.47 \pm 2.25\%}$ (permuted, \texttt{flip=False})---a drop of $\mathbf{-32.03\text{ pp}}$ (nearly half its accuracy!), bringing it down to the level of the MLP ($31.70 \pm 0.46\%$).
+\end{itemize}
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{rcccc}
+\toprule
+Shift $s$ (px) & MLP zero-pad (\%) & CNN zero-pad (\%) & MLP circular (\%) & CNN circular (\%) \\
+\midrule
+0  & $34.60 \pm 2.36$ & $66.57 \pm 1.07$ & $34.60 \pm 2.36$ & $66.57 \pm 1.07$ \\
+1  & $34.57 \pm 1.96$ & $67.23 \pm 0.23$ & $34.23 \pm 2.50$ & $67.20 \pm 0.62$ \\
+2  & $33.57 \pm 1.88$ & $65.77 \pm 1.35$ & $33.83 \pm 1.87$ & $65.40 \pm 1.22$ \\
+4  & $32.03 \pm 0.93$ & $64.87 \pm 0.83$ & $33.03 \pm 0.99$ & $65.63 \pm 1.14$ \\
+8  & $30.53 \pm 0.31$ & $59.80 \pm 1.04$ & $30.67 \pm 0.68$ & $64.57 \pm 1.19$ \\
+12 & $29.73 \pm 0.15$ & $59.10 \pm 1.51$ & $29.33 \pm 0.45$ & $64.07 \pm 1.70$ \\
+16 & $26.73 \pm 1.07$ & $53.37 \pm 2.66$ & $26.80 \pm 0.40$ & $61.70 \pm 1.25$ \\
+\bottomrule
+\end{tabular}
+\caption{Q2.4 \& Q2.5: Test accuracy (mean $\pm$ std over 3 seeds) of the best MLP and \texttt{SmallCNN} under horizontal zero-padded and circular spatial shifts.}
+\label{tab:q2_5_shifts}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.96\linewidth]{figures/q2_5_shift_comparison.png}
+\caption{Q2.5: Test accuracy (left) and relative accuracy retention $\text{Acc}(s)/\text{Acc}(0)$ (right) for \texttt{SmallCNN} vs.\ the best MLP under horizontal shifts (mean $\pm$ std over 3 seeds).}
+\label{fig:q2_5_shifts}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.62\linewidth]{figures/q2_5_permutation_comparison.png}
+\caption{Q2.5: Effect of the fixed pixel permutation (\texttt{seed=42}, \texttt{flip=False}) on test accuracy (mean $\pm$ std over 3 seeds). The MLP is invariant ($\Delta=-0.47\text{ pp}$), whereas \texttt{SmallCNN} collapses ($\Delta=-32.03\text{ pp}$).}
+\label{fig:q2_5_perm}
+\end{figure}
+
+\textbf{Connection to Question 1.1.}
+These three empirical observations follow directly from the theoretical properties proved in Question~1.1:
+\begin{enumerate}
+  \item \emph{Parameter efficiency and generalization (Q1.1(a), Q1.1(c)):} Constraining a linear map to a localized, weight-sharing convolution slashes parameters dramatically (e.g., a $3\times 3$ conv mapping $64\times 64\times 3 \to 64\times 64\times 16$ uses only $3\cdot 3\cdot 3\cdot 16 = 432$ weights, vs.\ $12{,}288 \times 65{,}536 > 805\text{M}$ for an unconstrained dense layer). Sharing each detector across all spatial locations lets \texttt{SmallCNN} learn rich hierarchical local features (edges, textures, parts) from only $6{,}500$ images with $33.2\times$ fewer parameters than the MLP, drastically reducing overfitting and boosting test accuracy by $+32\text{ pp}$.
+  \item \emph{Shift robustness (Q1.1(b)):} As shown in Q1.1(b), circular convolutions followed by elementwise nonlinearities (\texttt{ReLU}) are \emph{translation equivariant}, and composing them with Global Average Pooling yields a \emph{translation-invariant} representation. In practice, \texttt{SmallCNN} retains $92.7\%$ accuracy even under a $16$-pixel circular shift; the small remaining drop ($4.9\text{ pp}$) arises because PyTorch's standard \texttt{Conv2d} uses zero padding rather than circular padding and because stride-$2$ \texttt{MaxPool2d} layers are only approximately shift-equivariant (phase shifts of odd pixel offsets change pooling grids).
+  \item \emph{Collapse under pixel permutation (what convolution gives up in Q1.1(c)):} A $3\times 3$ convolution trades away the ability to directly connect arbitrary distant pixels in a single layer, banking on the assumption that nearby pixels in the 2D grid are statistically correlated. Random pixel permutation destroys all 2D spatial locality, turning every $3\times 3$ receptive field into $9$ unrelated pixels; the CNN's inductive bias becomes mismatched to the data, reducing it to extracting little more than global color statistics ($\approx 32.5\%$), while the permutation-invariant MLP is unaffected.
+\end{enumerate}
+
+
+\section*{Part 3: Image Captioning with an RNN Decoder}
+
+\paragraph{Q3.1.} Your answer.
+
+\paragraph{Q3.2.} Your answer.
+
+\paragraph{Q3.3.} Your answer.
+
+\paragraph{Q3.4.} Your answer.
+
+
+\section*{Part 4 (Bonus): Transformers and Pretrained Models}
+% Remove this section if you do not attempt Part 4 (the page limit is then 8 pages).
+
+\paragraph{Q4.1.} Your answer.
+
+\paragraph{Q4.2.} Your answer.
+
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\clearpage
+\newpage
+\appendix
+
+
+\section*{Appendix: Collaboration and AI Use Declaration Checklist}
+
+\begin{enumerate}
+\item \textbf{Did you use AI tools (e.g., ChatGPT, Claude, Copilot)?}\\
+$\square$ No\\
+$\square$ Yes (specify which ones, and proceed below)
+
+\item \textbf{Which tool(s) did you use?}
+
+\item \textbf{How did you use AI? (check all that apply)}\\
+$\square$ Brainstorming ideas\\
+$\square$ Explaining concepts we did not understand\\
+$\square$ Helping with math derivations\\
+$\square$ Assisting with code\\
+$\square$ Debugging\\
+$\square$ Designing or analyzing experiments\\
+$\square$ Editing or improving our writing\\
+$\square$ Generating answers or content\\
+$\square$ Other: \rule{5cm}{0.4pt}
+
+\item \textbf{Which parts of the project were influenced by AI?} \emph{(Be specific: indicate question numbers and explain.)}
+
+\item \textbf{How did you verify or modify the AI-generated content?}\\
+$\square$ We checked facts with other sources\\
+$\square$ We rewrote it in our own words\\
+$\square$ We tested or validated the outputs (e.g., code, math)\\
+$\square$ We made no changes\\
+$\square$ Other: \rule{5cm}{0.4pt}
+
+\item \textbf{What did you learn from using (or not using) AI?}
+
+\item \textbf{Did you collaborate with students outside your group?} If so, indicate whom, on which questions, and how.
+
+\item \textbf{Does this submission reflect the understanding of every group member?}\\
+$\square$ Yes \qquad $\square$ Partially \qquad $\square$ Not really (please explain): \rule{4cm}{0.4pt}
+\end{enumerate}
+
+\end{document}
